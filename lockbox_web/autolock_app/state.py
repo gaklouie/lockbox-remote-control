@@ -19,6 +19,7 @@ autolock_engaged = threading.Event()    # background trigger-and-relock is armed
 autolock_running = threading.Event()    # an autolock scan is sweeping control out right now
 manual_scan_active = threading.Event()  # a manual scan is sweeping control out right now
 lock_acquiring = threading.Event()      # "Lock to Selected" is following a crossing onto lock
+bias_ramping = threading.Event()        # control out is ramping to the locked bias setpoint (bias.py)
 stop_scan_requested = threading.Event() # "Stop Scan" pressed: the running sweep stops at its next point
 event_queue = queue.Queue()
 

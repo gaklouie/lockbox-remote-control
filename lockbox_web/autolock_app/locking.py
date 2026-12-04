@@ -21,6 +21,7 @@ import time
 from . import state
 from .channels import CHANNEL_CONVERTERS
 from .config import settings
+from .bias import cancel_bias_ramp, start_bias_ramp
 from .following import FollowFailed, follow_crossing
 from .hardware import restart_pid, set_control_out, short_caps_and_block_pid
 from .plotting import save_autolock_scan_plot
@@ -98,6 +99,7 @@ def _autolock_zero_crossing(log_fn):
         set_control_out(lock_v)
         log_fn(f"Locked: control out = {lock_v:.4f} V physical (followed onto the crossing)")
         restart_pid()
+        start_bias_ramp(lock_v, log_fn)
         return True
 
     fine_v, fine_trace = _fine_pass(coarse_best_v, coarse_step, "error")
@@ -121,6 +123,7 @@ def _autolock_zero_crossing(log_fn):
     set_control_out(lock_v)
     log_fn(f"Locked: control out = {lock_v:.4f} V physical (slope {lock_slope:.4f})")
     restart_pid()
+    start_bias_ramp(lock_v, log_fn)
     return True
 
 
@@ -171,6 +174,7 @@ def _autolock_dc_err_range(log_fn):
     set_control_out(lock_v)
     log_fn(f"Locked: control out = {lock_v:.4f} V physical (DC error lock-range midpoint)")
     restart_pid()
+    start_bias_ramp(lock_v, log_fn)
     return True
 
 
@@ -183,6 +187,7 @@ def autolock_once(log_fn=state.log):
     """
     state.autolock_running.set()
     state.stop_scan_requested.clear()
+    cancel_bias_ramp(log_fn)               # the autolock scan takes over control out
     try:
         if settings.AUTOLOCK_MODE == "dc_err_range":
             locked = _autolock_dc_err_range(log_fn)

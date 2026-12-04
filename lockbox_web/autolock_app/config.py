@@ -105,6 +105,12 @@ class Settings:
     SERVO_I_GAIN: float = 0.1        # integral gain (same units), removes lag from steady drift
     SERVO_TOLERANCE: float = 0.05    # converged when |error| <= this x the crossing's lobe height
     SERVO_MAX_ITERATIONS: int = 200
+
+    # After a successful lock, ramp control out linearly to a fixed bias (bias.py)
+    LOCKED_BIAS_ENABLED: bool = False
+    LOCKED_BIAS_SETPOINT: float = 0.0   # control out, PHYSICAL volts
+    LOCKED_BIAS_STEP: float = 0.01      # V per step
+    LOCKED_BIAS_RATE: float = 0.1       # V per second
     RESET_VOLTAGE_ON_FAILURE: float = 2.0  # control out, PHYSICAL volts
     PRIME_SETTLE_TIME: float = 0.1
     MONITOR_INTERVAL: float = 0.2          # fast: live display sampling rate (s)
@@ -173,6 +179,8 @@ MINIMUMS = {
     "SERVO_I_GAIN": 0.0,
     "SERVO_TOLERANCE": 0.001,
     "SERVO_MAX_ITERATIONS": 10,
+    "LOCKED_BIAS_STEP": 1e-4,
+    "LOCKED_BIAS_RATE": 1e-4,
 }
 
 MAXIMUMS = {

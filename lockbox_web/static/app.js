@@ -142,7 +142,8 @@ function applyStatus(newStatus) {
   const busy = $("busy-status");
   const working = status.scanning ? "Manual scan running"
     : status.autolock_running ? "Autolock scan running"
-    : status.lock_acquiring ? "Locking (following the crossing)" : null;
+    : status.lock_acquiring ? "Locking (following the crossing)"
+    : status.bias_ramping ? `Ramping bias to ${status.settings.LOCKED_BIAS_SETPOINT} V` : null;
   busy.textContent = working || "";
   busy.className = "pill warn" + (working ? "" : " hidden");
   // Stop buttons: next to Run Scan, and in the header so a scan can be stopped from any tab.

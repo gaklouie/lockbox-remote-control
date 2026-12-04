@@ -10,6 +10,7 @@ from . import state
 from .channels import DISPLAY_NAMES
 from .config import MODE_DISPLAY_NAMES, save_settings, settings
 from .hardware import read_physical, short_caps_and_block_pid
+from .bias import cancel_bias_ramp
 from .locking import autolock_once
 from .scanning import ScanStopped, sweep
 from .signal_processing import (find_crossing_candidates, find_safe_range_segments,
@@ -117,6 +118,7 @@ def run_manual_scan(v_min, v_max, num_points, mode, crossing_sign, adaptive):
     """
     state.manual_scan_active.set()
     state.stop_scan_requested.clear()
+    cancel_bias_ramp(state.log)            # the scan takes over control out
     try:
         state.log(f"Starting manual scan ({MODE_DISPLAY_NAMES[mode]}, sign={crossing_sign}, "
                   f"{'adaptive' if adaptive else f'{num_points} uniform'} points)...")

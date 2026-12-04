@@ -49,6 +49,7 @@ from autolock_app import config, hardware, state, telemetry
 from autolock_app.channels import DISPLAY_NAMES, ERROR_SIGNAL_NAMES, OUTPUT_SIGNAL_NAMES, RANGE_NAMES
 from autolock_app.config import (CHOICES, FIELD_TYPES, MODE_DISPLAY_NAMES, SETTINGS_PATH,
                                  coerce_value, save_settings, settings)
+from autolock_app.bias import cancel_bias_ramp, start_bias_ramp
 from autolock_app.following import FollowFailed, follow_crossing
 from autolock_app.locking import autolock_once
 from autolock_app.scanning import ScanStopped
@@ -104,6 +105,10 @@ SETTINGS_GROUPS = [
         ("SERVO_I_GAIN", "Follow: integral gain (0-1)"),
         ("SERVO_TOLERANCE", "Follow: converged at |error| <= (x lobe height)"),
         ("SERVO_MAX_ITERATIONS", "Follow: max steps"),
+        ("LOCKED_BIAS_ENABLED", "Ramp control out to locked bias setpoint after lock"),
+        ("LOCKED_BIAS_SETPOINT", "Locked bias setpoint (physical V)"),
+        ("LOCKED_BIAS_STEP", "Bias ramp step (V)"),
+        ("LOCKED_BIAS_RATE", "Bias ramp rate (V/s)"),
     ]),
     ("General Program Parameters", [
         ("RESET_VOLTAGE_ON_FAILURE", "Reset voltage on failure (physical V)"),
@@ -162,6 +167,7 @@ def current_status():
         "scanning": state.manual_scan_active.is_set(),
         "autolock_running": state.autolock_running.is_set(),
         "lock_acquiring": state.lock_acquiring.is_set(),
+        "bias_ramping": state.bias_ramping.is_set(),
         "pid_running": hardware.pid_running(),   # True / False / None (B, C, D disagree)
     }
 
@@ -322,6 +328,7 @@ def _follow_and_lock(crossing, who):
         hardware.set_control_out(lock_v)
         hardware.restart_pid()
         hub.log(f"[{who}] Locked to control out = {lock_v:.4f} V physical (followed onto the crossing)")
+        start_bias_ramp(lock_v, hub.log)
     except FollowFailed as exc:
         hub.log(f"Lock failed: {exc}. B/C/D left high (PID off).")
     except ScanStopped as exc:
@@ -363,6 +370,7 @@ def handle_command(message, who):
             candidate = scan["candidates"][int(message["index"])]
         except (TypeError, KeyError, IndexError, ValueError) as exc:
             raise CommandError("Select a lock candidate from the latest scan first.") from exc
+        cancel_bias_ramp(hub.log)
         if settings.LOCK_ACQUIRE == "follow" and candidate.get("crossing"):
             # Follow the crossing as it is now (it may have moved since the scan).
             state.stop_scan_requested.clear()
@@ -373,6 +381,7 @@ def handle_command(message, who):
         hardware.set_control_out(candidate["lock_voltage"])
         hardware.restart_pid()
         hub.log(f"[{who}] Locked to control out = {candidate['lock_voltage']:.4f} V physical")
+        start_bias_ramp(candidate["lock_voltage"], hub.log)
 
     elif cmd == "release":
         hardware.restart_pid()
@@ -386,6 +395,7 @@ def handle_command(message, who):
             raise CommandError(f"Invalid output voltage: {exc}") from exc
         settings.CONSTANT_OUTPUT_VOLTAGE = voltage
         save_settings()
+        cancel_bias_ramp(hub.log)
         hardware.set_control_out(voltage)
         hub.log(f"[{who}] Control out set to constant {voltage:.4f} V physical (B/C/D unchanged).")
 
@@ -413,6 +423,12 @@ def handle_command(message, who):
         threading.Thread(target=autolock_once, args=(hub.log,), daemon=True).start()
 
     elif cmd == "stop_scan":
+        if state.bias_ramping.is_set() and not (state.manual_scan_active.is_set()
+                                                or state.autolock_running.is_set()
+                                                or state.lock_acquiring.is_set()):
+            hub.log(f"[{who}] Stop requested.")
+            cancel_bias_ramp(hub.log)
+            return
         if not (state.manual_scan_active.is_set() or state.autolock_running.is_set()
                 or state.lock_acquiring.is_set()):
             raise CommandError("No scan is running.")
