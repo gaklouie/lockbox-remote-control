@@ -6,7 +6,8 @@ Every I2C transaction goes through i2c_lock, so the monitor thread, scan
 threads, and command handlers can all call these functions safely.
 
 DAC channel roles:
-    A        "control out" - set in PHYSICAL volts via set_control_out()
+    A        "control out" - set in PHYSICAL volts via set_control_out(),
+             which limits how fast it changes (settings.MAX_SLEW_RATE)
     B, C, D  digital-style lines that short the caps / block the PID
              (HIGH) or restart it (LOW); fixed raw DAC volts.
 
@@ -29,13 +30,20 @@ from adafruit_ads1x15.ads1x15 import Mode
 from adafruit_ads1x15.analog_in import AnalogIn
 
 from . import state
-from .channels import CHANNEL_CONVERTERS, control_out_to_dac_volts, raw_to_physical
-from .config import ADS_GAIN, DAC_HIGH_VOLTAGE, DAC_LOW_VOLTAGE, VDD_VOLTAGE, settings
+from .channels import (CHANNEL_CONVERTERS, control_out_to_dac_volts, dac_volts_to_control_out,
+                       raw_to_physical)
+from .config import (ADS_GAIN, DAC_HIGH_VOLTAGE, DAC_LOW_VOLTAGE, DAC_SHIFT_GAIN, VDD_VOLTAGE,
+                     settings)
 
 ADS_NORMAL_DATA_RATE = 128   # conversions/s: the driver's default, lower noise
 ADS_FAST_DATA_RATE = 860     # conversions/s: the ADS1115's maximum
 
 i2c_lock = threading.Lock()  # serializes raw I2C transactions across threads
+
+SLEW_STEP_TIME = 0.001         # s: a slew-limited move writes channel A about this often
+LONG_MOVE_NOTICE = 0.5         # s: moves expected to take longer are logged and shown on the page
+_slew_lock = threading.Lock()  # one control-out move at a time, whichever thread asks
+_last_control_write = 0.0      # time.monotonic() of the last channel A write
 
 dac = None
 ads = None
@@ -74,17 +82,69 @@ def set_dac_voltage(channel, voltage):
 
 def set_control_out(v_physical):
     """
-    Set channel A ("control out") to a target PHYSICAL voltage, converting
+    Move channel A ("control out") to a target PHYSICAL voltage, converting
     through the shift/amplify circuit and clipping to the DAC's achievable
     raw range (warning via the live log if clipping was needed).
+
+    The move never runs faster than settings.MAX_SLEW_RATE (physical V/s; 0 =
+    no limit): a large change is made in small steps about SLEW_STEP_TIME
+    apart. A small change made long enough after the previous write (such as
+    one step of an ordinary scan) is written at once, without waiting.
+
+    Returns True once control out reaches the target, or False if Stop or a
+    shutdown interrupted the move (control out stays where it had got to).
+
+    The move starts from channel A's present value as the driver holds it: the
+    driver reads the chip's real outputs when the service starts and updates
+    them on every write, so even the first move after a restart is limited.
     """
+    global _last_control_write
     v_dac = control_out_to_dac_volts(v_physical)
-    clipped = max(0.0, min(VDD_VOLTAGE, v_dac))
-    if abs(clipped - v_dac) > 1e-9:
+    target = max(0.0, min(VDD_VOLTAGE, v_dac))
+    if abs(target - v_dac) > 1e-9:
         state.log(f"WARNING: requested control out {v_physical:.4f} V physical "
                   f"needs {v_dac:.4f} V at the DAC, outside [0, {VDD_VOLTAGE}] V - "
-                  f"clipped to {clipped:.4f} V raw.")
-    set_dac_voltage(dac.channel_a, clipped)
+                  f"clipped to {target:.4f} V raw.")
+
+    def physical(code):
+        return dac_volts_to_control_out(code / 65535 * VDD_VOLTAGE)
+
+    with _slew_lock:
+        # Work in whole DAC codes, so rounding can never make a step bigger than allowed.
+        rate = settings.MAX_SLEW_RATE / abs(DAC_SHIFT_GAIN) / VDD_VOLTAGE * 65535  # codes per second
+        target_code = voltage_to_dac_value(target)
+        if rate <= 0:
+            _last_control_write = time.monotonic()
+            with i2c_lock:
+                dac.channel_a.value = target_code
+            return True
+
+        current = dac.channel_a.value
+        max_step = max(1, int(rate * SLEW_STEP_TIME))   # codes per write; at least one
+        expected = abs(target_code - current) / rate
+        long_move = expected > LONG_MOVE_NOTICE
+        if long_move:
+            state.log(f"Moving control out from {physical(current):.4f} to {physical(target_code):.4f} "
+                      f"V physical at <= {settings.MAX_SLEW_RATE:g} V/s (about {expected:.1f} s)...")
+            state.control_out_target = physical(target_code)
+            state.control_out_moving.set()
+        try:
+            while current != target_code:
+                step = min(abs(target_code - current), max_step)
+                wait = _last_control_write + step / rate - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                if state.stop_event.is_set() or state.stop_scan_requested.is_set():
+                    if long_move:
+                        state.log(f"Control out move stopped at {physical(current):.4f} V physical.")
+                    return False
+                current += step if target_code > current else -step
+                _last_control_write = time.monotonic()   # when this write starts
+                with i2c_lock:
+                    dac.channel_a.value = current
+            return True
+        finally:
+            state.control_out_moving.clear()
 
 
 def short_caps_and_block_pid():

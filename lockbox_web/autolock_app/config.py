@@ -115,6 +115,7 @@ class Settings:
     PRIME_SETTLE_TIME: float = 0.1
     MONITOR_INTERVAL: float = 0.2          # fast: live display sampling rate (s)
     LOG_INTERVAL: float = 1.0              # slow: MQTT/Influx logging rate (s)
+    MAX_SLEW_RATE: float = 100.0           # control out, PHYSICAL V/s; 0 = no limit
     LOCK_RETRY_DELAY: float = 1.0
     AUTOLOCK_RETRIES: int = 3              # retries after a failed autolock before it disengages
     LIVE_MONITOR_TIME_SPAN: float = 60.0   # seconds of history shown on the live monitor
@@ -169,6 +170,7 @@ MINIMUMS = {
     "PRIME_SETTLE_TIME": 0.0,
     "MONITOR_INTERVAL": 0.01,
     "LOG_INTERVAL": 0.01,
+    "MAX_SLEW_RATE": 0.0,
     "LOCK_RETRY_DELAY": 0.0,
     "AUTOLOCK_RETRIES": 0,
     "LIVE_MONITOR_TIME_SPAN": 1.0,

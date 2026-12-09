@@ -49,6 +49,12 @@ def _fine_pass(center, coarse_step, track_signal):
     return uniform_sweep(fine_min, fine_max, settings.NUM_FINE_POINTS, track_signal, on_point=_send_reading)
 
 
+def _move_to_lock(lock_v):
+    """Move control out to the lock point (slew-limited); Stop during the move aborts the lock."""
+    if not set_control_out(lock_v):
+        raise ScanStopped("stopped while moving control out to the lock point")
+
+
 def _coarse_step():
     """The largest gap between coarse points - so +/- this around a candidate brackets it."""
     if settings.ADAPTIVE_SCAN:
@@ -96,7 +102,7 @@ def _autolock_zero_crossing(log_fn):
             return False
         save_autolock_scan_plot(session_id, coarse_data, None,
                                 note=f"Locked by following the crossing\n(no fine scan): {lock_v:.4f} V")
-        set_control_out(lock_v)
+        _move_to_lock(lock_v)
         log_fn(f"Locked: control out = {lock_v:.4f} V physical (followed onto the crossing)")
         restart_pid()
         start_bias_ramp(lock_v, log_fn)
@@ -120,7 +126,7 @@ def _autolock_zero_crossing(log_fn):
                  "crossings": fine_crossings, "chosen": (lock_v, lock_slope)}
     save_autolock_scan_plot(session_id, coarse_data, fine_data)
 
-    set_control_out(lock_v)
+    _move_to_lock(lock_v)
     log_fn(f"Locked: control out = {lock_v:.4f} V physical (slope {lock_slope:.4f})")
     restart_pid()
     start_bias_ramp(lock_v, log_fn)
@@ -171,7 +177,7 @@ def _autolock_dc_err_range(log_fn):
                  "safe_min": settings.DC_ERR_SAFE_MIN, "safe_max": settings.DC_ERR_SAFE_MAX}
     save_autolock_scan_plot(session_id, coarse_data, fine_data)
 
-    set_control_out(lock_v)
+    _move_to_lock(lock_v)
     log_fn(f"Locked: control out = {lock_v:.4f} V physical (DC error lock-range midpoint)")
     restart_pid()
     start_bias_ramp(lock_v, log_fn)

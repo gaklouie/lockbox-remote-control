@@ -143,6 +143,7 @@ function applyStatus(newStatus) {
   const working = status.scanning ? "Manual scan running"
     : status.autolock_running ? "Autolock scan running"
     : status.lock_acquiring ? "Locking (following the crossing)"
+    : status.control_out_moving ? `Moving control out to ${status.control_out_target.toFixed(3)} V`
     : status.bias_ramping ? `Ramping bias to ${status.settings.LOCKED_BIAS_SETPOINT} V` : null;
   busy.textContent = working || "";
   busy.className = "pill warn" + (working ? "" : " hidden");

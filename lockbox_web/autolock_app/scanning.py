@@ -49,7 +49,8 @@ def measure_point(v, fast_signal=None):
     if state.stop_scan_requested.is_set():
         raise ScanStopped(f"stopped by request before moving control out to {v:.4f} V physical "
                           f"(it stays at the previous point)")
-    set_control_out(v)
+    if not set_control_out(v):
+        raise ScanStopped("stopped while moving control out")
     time.sleep(settings.SCAN_SETTLE_MS / 1000.0)
     if fast_signal:
         values = {fast_signal: read_signal_fast(fast_signal, settings.NUM_SAMPLES_PER_POINT)}

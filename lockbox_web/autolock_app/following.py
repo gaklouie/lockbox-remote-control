@@ -49,7 +49,8 @@ def _read_at(v):
         raise ScanStopped("the program is shutting down")
     if state.stop_scan_requested.is_set():
         raise ScanStopped("stopped by request")
-    set_control_out(v)
+    if not set_control_out(v):
+        raise ScanStopped("stopped while moving control out")
     time.sleep(settings.SCAN_SETTLE_MS / 1000.0)
     return read_signal_fast(SIGNAL, settings.NUM_SAMPLES_PER_POINT)
 

@@ -117,6 +117,7 @@ SETTINGS_GROUPS = [
         ("LOG_INTERVAL", "Logging interval (s)"),
         ("LIVE_MONITOR_TIME_SPAN", "Live monitor time span (s)"),
         ("SHOW_DC_ERROR", "Show DC error in plots"),
+        ("MAX_SLEW_RATE", "Max control out slew rate (V/s, 0 = no limit)"),
         ("LOCK_RETRY_DELAY", "Retry delay on failure (s)"),
         ("AUTOLOCK_RETRIES", "Autolock retries after a failure"),
         ("SAVE_SCAN_PLOTS", "Save autolock scan plots"),
@@ -168,6 +169,8 @@ def current_status():
         "autolock_running": state.autolock_running.is_set(),
         "lock_acquiring": state.lock_acquiring.is_set(),
         "bias_ramping": state.bias_ramping.is_set(),
+        "control_out_moving": state.control_out_moving.is_set(),
+        "control_out_target": state.control_out_target,
         "pid_running": hardware.pid_running(),   # True / False / None (B, C, D disagree)
     }
 
@@ -325,7 +328,8 @@ def _follow_and_lock(crossing, who):
         hub.log(f"[{who}] Locking: following the crossing seen at {crossing.voltage:.4f} V...")
         hardware.short_caps_and_block_pid()          # control out alone moves the actuator while following
         lock_v = follow_crossing(crossing, hub.log)
-        hardware.set_control_out(lock_v)
+        if not hardware.set_control_out(lock_v):
+            raise ScanStopped("stopped while moving control out to the lock point")
         hardware.restart_pid()
         hub.log(f"[{who}] Locked to control out = {lock_v:.4f} V physical (followed onto the crossing)")
         start_bias_ramp(lock_v, hub.log)
@@ -338,6 +342,19 @@ def _follow_and_lock(crossing, who):
     finally:
         state.stop_scan_requested.clear()
         state.lock_acquiring.clear()
+
+
+def _move_control_out(voltage):
+    """
+    Move control out for a command (Set Output, Lock to Selected). The move is
+    slew-limited, so it can take a while; Stop interrupts it. Returns True if
+    it got there.
+    """
+    state.stop_scan_requested.clear()
+    try:
+        return hardware.set_control_out(voltage)
+    finally:
+        state.stop_scan_requested.clear()   # a Stop was meant for this move only
 
 
 def handle_command(message, who):
@@ -378,7 +395,10 @@ def handle_command(message, who):
             threading.Thread(target=_follow_and_lock, args=(Crossing(**candidate["crossing"]), who),
                              daemon=True).start()
             return
-        hardware.set_control_out(candidate["lock_voltage"])
+        if not _move_control_out(candidate["lock_voltage"]):
+            hub.log(f"[{who}] Lock stopped before control out reached {candidate['lock_voltage']:.4f} V; "
+                    f"PID not restarted.")
+            return
         hardware.restart_pid()
         hub.log(f"[{who}] Locked to control out = {candidate['lock_voltage']:.4f} V physical")
         start_bias_ramp(candidate["lock_voltage"], hub.log)
@@ -396,8 +416,8 @@ def handle_command(message, who):
         settings.CONSTANT_OUTPUT_VOLTAGE = voltage
         save_settings()
         cancel_bias_ramp(hub.log)
-        hardware.set_control_out(voltage)
-        hub.log(f"[{who}] Control out set to constant {voltage:.4f} V physical (B/C/D unchanged).")
+        if _move_control_out(voltage):
+            hub.log(f"[{who}] Control out set to constant {voltage:.4f} V physical (B/C/D unchanged).")
 
     elif cmd == "apply_settings":
         _apply_settings(message.get("values", {}))
@@ -423,10 +443,12 @@ def handle_command(message, who):
         threading.Thread(target=autolock_once, args=(hub.log,), daemon=True).start()
 
     elif cmd == "stop_scan":
-        if state.bias_ramping.is_set() and not (state.manual_scan_active.is_set()
-                                                or state.autolock_running.is_set()
-                                                or state.lock_acquiring.is_set()):
+        scanning = (state.manual_scan_active.is_set() or state.autolock_running.is_set()
+                    or state.lock_acquiring.is_set())
+        if not scanning and (state.bias_ramping.is_set() or state.control_out_moving.is_set()):
             hub.log(f"[{who}] Stop requested.")
+            if state.control_out_moving.is_set():
+                state.stop_scan_requested.set()   # _move_control_out clears it once the move stops
             cancel_bias_ramp(hub.log)
             return
         if not (state.manual_scan_active.is_set() or state.autolock_running.is_set()
@@ -566,17 +588,34 @@ async def websocket_endpoint(ws: WebSocket):
     who = ws.client.host if ws.client else "unknown"
     await ws.send_text(json.dumps(hub.snapshot()))
     hub.clients.add(ws)
+    running = set()   # this browser's commands still being carried out
+
+    async def run_command(message):
+        try:
+            try:
+                await asyncio.to_thread(handle_command, message, who)
+                reply = {"type": "ok", "cmd": message.get("cmd")}
+            except CommandError as exc:
+                reply = {"type": "error", "message": str(exc)}
+            except (ValueError, OSError) as exc:
+                reply = {"type": "error", "message": f"Command failed: {exc}"}
+            await ws.send_text(json.dumps(reply))
+        except (WebSocketDisconnect, RuntimeError):
+            pass   # the browser went away before the command finished
+        await hub.broadcast_status()
+
     try:
         while True:
             try:
                 message = json.loads(await ws.receive_text())
-                await asyncio.to_thread(handle_command, message, who)
-                await ws.send_text(json.dumps({"type": "ok", "cmd": message.get("cmd")}))
-            except CommandError as exc:
-                await ws.send_text(json.dumps({"type": "error", "message": str(exc)}))
-            except (ValueError, OSError) as exc:
-                await ws.send_text(json.dumps({"type": "error", "message": f"Command failed: {exc}"}))
-            await hub.broadcast_status()
+            except ValueError as exc:
+                await ws.send_text(json.dumps({"type": "error", "message": f"Bad command: {exc}"}))
+                continue
+            # Each command runs on its own, so a slow one (e.g. a long slew-limited
+            # Set Output) doesn't hold up the next - in particular Stop.
+            task = asyncio.create_task(run_command(message))
+            running.add(task)
+            task.add_done_callback(running.discard)
     except WebSocketDisconnect:
         pass
     finally:
