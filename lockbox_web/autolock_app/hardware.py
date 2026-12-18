@@ -44,6 +44,7 @@ SLEW_STEP_TIME = 0.001         # s: a slew-limited move writes channel A about t
 LONG_MOVE_NOTICE = 0.5         # s: moves expected to take longer are logged and shown on the page
 _slew_lock = threading.Lock()  # one control-out move at a time, whichever thread asks
 _last_control_write = 0.0      # time.monotonic() of the last channel A write
+DAC_MAX_CODE = 4095            # the MCP4728 is 12-bit; the driver's 16-bit .value is a float scaled from this
 
 dac = None
 ads = None
@@ -107,19 +108,20 @@ def set_control_out(v_physical):
                   f"clipped to {target:.4f} V raw.")
 
     def physical(code):
-        return dac_volts_to_control_out(code / 65535 * VDD_VOLTAGE)
+        return dac_volts_to_control_out(code / DAC_MAX_CODE * VDD_VOLTAGE)
 
     with _slew_lock:
-        # Work in whole DAC codes, so rounding can never make a step bigger than allowed.
-        rate = settings.MAX_SLEW_RATE / abs(DAC_SHIFT_GAIN) / VDD_VOLTAGE * 65535  # codes per second
-        target_code = voltage_to_dac_value(target)
+        # Work in the chip's own 12-bit codes (raw_value, an int): every step is a real
+        # change of the output, and rounding can never make a step bigger than allowed.
+        rate = settings.MAX_SLEW_RATE / abs(DAC_SHIFT_GAIN) / VDD_VOLTAGE * DAC_MAX_CODE  # codes/s
+        target_code = int(round(target / VDD_VOLTAGE * DAC_MAX_CODE))
         if rate <= 0:
             _last_control_write = time.monotonic()
             with i2c_lock:
-                dac.channel_a.value = target_code
+                dac.channel_a.raw_value = target_code
             return True
 
-        current = dac.channel_a.value
+        current = dac.channel_a.raw_value
         max_step = max(1, int(rate * SLEW_STEP_TIME))   # codes per write; at least one
         expected = abs(target_code - current) / rate
         long_move = expected > LONG_MOVE_NOTICE
@@ -141,7 +143,7 @@ def set_control_out(v_physical):
                 current += step if target_code > current else -step
                 _last_control_write = time.monotonic()   # when this write starts
                 with i2c_lock:
-                    dac.channel_a.value = current
+                    dac.channel_a.raw_value = current
             return True
         finally:
             state.control_out_moving.clear()
